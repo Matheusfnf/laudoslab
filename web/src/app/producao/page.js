@@ -120,6 +120,10 @@ export default function Producao() {
     const orderReportRef = useRef(null)
     const [isGeneratingReport, setIsGeneratingReport] = useState(false)
 
+    // Escolha do volume antes de imprimir a etiqueta
+    const [labelVolumeBatch, setLabelVolumeBatch] = useState(null) // lote aguardando a escolha
+    const [labelVolume, setLabelVolume] = useState(5)
+
     // Form state for Order
     const [newOrder, setNewOrder] = useState({
         orderNumber: '',
@@ -816,7 +820,20 @@ export default function Producao() {
         }
     }
 
-    const handlePrintLabel = (batch) => {
+    // Volume sugerido no modal: meio de cultura vai em bombona de 10 L, o resto em 5 L.
+    const defaultVolumeForBatch = (batch) => {
+        const catalogItem = catalogProducts.find(c => c.name === batch.productName)
+        const category = batch.productCategory || catalogItem?.category || 'cepa'
+        return category === 'meio_cultura' ? 10 : 5
+    }
+
+    // Abre o modal de escolha do volume; a impressão acontece depois da confirmação
+    const openLabelVolumeModal = (batch) => {
+        setLabelVolume(defaultVolumeForBatch(batch))
+        setLabelVolumeBatch(batch)
+    }
+
+    const handlePrintLabel = (batch, volumeLiters) => {
         const printWindow = window.open('', '', 'width=800,height=600');
         if (!printWindow) {
             alert("Por favor, permita pop-ups para imprimir a etiqueta.");
@@ -835,9 +852,9 @@ export default function Producao() {
             ? `${titlePrefix} ${catalogItem.acronym}`
             : batch.productName;
 
-        // Volume fixo na etiqueta: meio de cultura sai em bombona de 10 L,
-        // cepa e metabólito seguem em 5 L.
-        const volumeText = category === 'meio_cultura' ? `Volume: 10 Litros` : `Volume: 5 Litros`;
+        // Volume escolhido pelo usuário no modal; cai no padrão da classe se não vier.
+        const litros = volumeLiters || defaultVolumeForBatch(batch);
+        const volumeText = `Volume: ${litros} Litros`;
 
         const htmlContent = `
             <!DOCTYPE html>
@@ -1426,7 +1443,7 @@ export default function Producao() {
                                                                                         <ScrollText size={15} color="#10b981" /> Emitir Certificado
                                                                                     </button>
                                                                                     <button
-                                                                                        onClick={(e) => { e.stopPropagation(); setOpenDropdownId(null); handlePrintLabel(batch) }}
+                                                                                        onClick={(e) => { e.stopPropagation(); setOpenDropdownId(null); openLabelVolumeModal(batch) }}
                                                                                         style={{ background: 'transparent', border: 'none', color: '#1e293b', cursor: 'pointer', padding: '8px 12px', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', textAlign: 'left', width: '100%', borderRadius: '6px' }}
                                                                                         onMouseOver={e => e.currentTarget.style.background = '#f1f5f9'}
                                                                                         onMouseOut={e => e.currentTarget.style.background = 'transparent'}
@@ -1936,6 +1953,67 @@ export default function Producao() {
                                 <a href={imagePreviewUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#bae6fd', textDecoration: 'none', fontSize: '0.9rem', fontWeight: 600 }}>
                                     ↗ Abrir Original / Baixar
                                 </a>
+                            </div>
+                        </div>
+                    </div>
+                )
+            }
+
+            {/* MODAL: VOLUME DA ETIQUETA */}
+            {
+                labelVolumeBatch && (
+                    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 2100, backdropFilter: 'blur(4px)' }}>
+                        <div style={{ background: '#fff', borderRadius: '16px', width: '100%', maxWidth: '420px', padding: '2rem', position: 'relative' }}>
+                            <button
+                                onClick={() => setLabelVolumeBatch(null)}
+                                style={{ position: 'absolute', top: '1.25rem', right: '1.25rem', background: 'transparent', border: 'none', cursor: 'pointer', color: '#8e8e93', padding: '0.5rem' }}
+                            >
+                                <X size={20} />
+                            </button>
+
+                            <h2 style={{ marginBottom: '0.4rem', fontSize: '1.25rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <Printer size={20} color="#6366f1" /> Volume da Etiqueta
+                            </h2>
+                            <p style={{ color: '#64748b', fontSize: '0.9rem', marginBottom: '1.25rem' }}>
+                                Lote <strong style={{ color: '#1e293b' }}>{labelVolumeBatch.batchNumber}</strong> — {labelVolumeBatch.productName}
+                            </p>
+
+                            <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1.5rem' }}>
+                                {[5, 10].map(litros => {
+                                    const isSelected = labelVolume === litros
+                                    return (
+                                        <button
+                                            key={litros}
+                                            onClick={() => setLabelVolume(litros)}
+                                            style={{
+                                                flex: 1, padding: '1.1rem 0.5rem', borderRadius: '12px', cursor: 'pointer',
+                                                background: isSelected ? '#eef2ff' : '#fff',
+                                                border: `2px solid ${isSelected ? '#6366f1' : '#e2e8f0'}`,
+                                                color: isSelected ? '#4338ca' : '#64748b',
+                                                fontWeight: 700, transition: 'all 0.15s',
+                                                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.15rem'
+                                            }}
+                                        >
+                                            <span style={{ fontSize: '1.5rem', lineHeight: 1.1 }}>{litros}</span>
+                                            <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>Litros</span>
+                                        </button>
+                                    )
+                                })}
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                                <button className="btn btn-secondary" onClick={() => setLabelVolumeBatch(null)}>Cancelar</button>
+                                <button
+                                    className="btn btn-primary"
+                                    onClick={() => {
+                                        const batch = labelVolumeBatch
+                                        setLabelVolumeBatch(null)
+                                        handlePrintLabel(batch, labelVolume)
+                                    }}
+                                    style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                                >
+                                    <Printer size={16} /> Imprimir
+                                </button>
                             </div>
                         </div>
                     </div>
