@@ -14,10 +14,24 @@ const MAX_RECEIPTS = 3
 const CATEGORIES = [
     { id: 'cepa', label: 'Cepa', plural: 'Cepas', icon: '🧫', color: '#0ea5e9', bg: '#f0f9ff', border: '#bae6fd' },
     { id: 'metabolito', label: 'Metabólito', plural: 'Metabólitos', icon: '⚗️', color: '#a855f7', bg: '#faf5ff', border: '#e9d5ff' },
-    { id: 'meio_cultura', label: 'Meio de Cultura', plural: 'Meios de Cultura', icon: '🧪', color: '#f59e0b', bg: '#fffbeb', border: '#fde68a' }
+    { id: 'meio_cultura', label: 'Meio de Cultura', plural: 'Meios de Cultura', icon: '🧪', color: '#f59e0b', bg: '#fffbeb', border: '#fde68a' },
+    { id: 'extrato_alho', label: 'Extrato de Alho', plural: 'Extratos de Alho', icon: '🧄', color: '#65a30d', bg: '#f7fee7', border: '#d9f99d' }
 ]
 
+// Classes que não são bactéria nem fungo — o campo Grupo some da tela para elas
+const CATEGORIES_SEM_GRUPO = ['meio_cultura', 'extrato_alho']
+
 const categoryInfo = (id) => CATEGORIES.find(c => c.id === id) || CATEGORIES[0]
+
+// Produto importado traz lote, fabricação e validade já padronizados da gráfica.
+// Quem tiver esses campos preenchidos não entra na numeração automática.
+const hasFixedBatch = (catalogItem) => Boolean(catalogItem?.fixed_batch_number)
+
+const EMPTY_CATALOG_PRODUCT = {
+    name: '', acronym: '', category: 'cepa', type: 'bacteria',
+    shelf_life_months: 6, last_sequential_number: 0,
+    fixed_batch_number: '', fixed_manufacture_date: '', fixed_expiration_date: ''
+}
 
 // Espera todas as imagens de um elemento terminarem de carregar antes de
 // rasterizar para PDF. Uma imagem que falha não trava a geração: o relatório
@@ -98,7 +112,7 @@ export default function Producao() {
     const [isCatalogModalOpen, setIsCatalogModalOpen] = useState(false)
     const [editingCatalogId, setEditingCatalogId] = useState(null)
     const [newCatalogProduct, setNewCatalogProduct] = useState({
-        name: '', acronym: '', category: 'cepa', type: 'bacteria', shelf_life_months: 6, last_sequential_number: 0
+        ...EMPTY_CATALOG_PRODUCT
     })
 
     const [selectedOrderId, setSelectedOrderId] = useState(null)
@@ -119,6 +133,9 @@ export default function Producao() {
     // Relatório do pedido em PDF
     const orderReportRef = useRef(null)
     const [isGeneratingReport, setIsGeneratingReport] = useState(false)
+
+    // Produto importado: rótulo já vem pronto da gráfica, com lote e datas fixos
+    const [usaLoteFixo, setUsaLoteFixo] = useState(false)
 
     // Escolha do volume antes de imprimir a etiqueta
     const [labelVolumeBatch, setLabelVolumeBatch] = useState(null) // lote aguardando a escolha
@@ -259,12 +276,26 @@ export default function Producao() {
             alert("Nome e sigla são obrigatórios.")
             return;
         }
+        // Campo de data vazio quebra coluna DATE no Postgres; vai como null.
+        // Sem lote fixo marcado, os três campos são limpos no banco.
+        const payload = {
+            ...newCatalogProduct,
+            fixed_batch_number: usaLoteFixo ? (newCatalogProduct.fixed_batch_number || '').trim() || null : null,
+            fixed_manufacture_date: usaLoteFixo ? (newCatalogProduct.fixed_manufacture_date || null) : null,
+            fixed_expiration_date: usaLoteFixo ? (newCatalogProduct.fixed_expiration_date || null) : null
+        }
+
+        if (usaLoteFixo && !payload.fixed_batch_number) {
+            alert("Marque o número do lote fixo ou desmarque a opção de rótulo da gráfica.")
+            return;
+        }
+
         try {
             if (editingCatalogId) {
-                const { error } = await supabase.from('catalog_products').update(newCatalogProduct).eq('id', editingCatalogId)
+                const { error } = await supabase.from('catalog_products').update(payload).eq('id', editingCatalogId)
                 if (error) throw error
             } else {
-                const { error } = await supabase.from('catalog_products').insert([newCatalogProduct])
+                const { error } = await supabase.from('catalog_products').insert([payload])
                 if (error) throw error
             }
             const { data } = await supabase.from('catalog_products').select('*').order('name', { ascending: true })
@@ -587,7 +618,13 @@ export default function Producao() {
         let initialManufacture = new Date().toISOString().split('T')[0] // Hoje
         let initialExpiration = ''
 
-        if (catalogItem) {
+        if (hasFixedBatch(catalogItem)) {
+            // Produto importado: lote e datas vêm prontos do rótulo da gráfica.
+            // Toda produção do dia entra no mesmo lote; o que soma é a quantidade.
+            initialBatchNumber = catalogItem.fixed_batch_number
+            initialManufacture = catalogItem.fixed_manufacture_date || initialManufacture
+            initialExpiration = catalogItem.fixed_expiration_date || ''
+        } else if (catalogItem) {
             const today = new Date()
             const month = String(today.getMonth() + 1).padStart(2, '0')
             const year2Digit = String(today.getFullYear()).slice(-2)
@@ -613,7 +650,9 @@ export default function Producao() {
             manufactureDate: initialManufacture,
             expirationDate: initialExpiration,
             status: initialStatus,
-            _suggestedBatchNumber: initialBatchNumber // guardamos para saber se ele aceitou a sugestão
+            // Guardamos para saber se ele aceitou a sugestão e então incrementar o
+            // sequencial do catálogo. Lote fixo não tem sequencial para avançar.
+            _suggestedBatchNumber: hasFixedBatch(catalogItem) ? '' : initialBatchNumber
         })
         setEditingBatchId(null)
         setIsBatchModalOpen(true)
@@ -621,7 +660,10 @@ export default function Producao() {
 
     const handleManufactureDateChange = (dateString, currentProductName) => {
         const catalogItem = catalogProducts.find(c => c.name === currentProductName)
-        if (!dateString || !catalogItem) {
+
+        // Lote fixo: mexer na data não pode regerar o número nem a validade,
+        // que vêm impressos do rótulo da gráfica.
+        if (!dateString || !catalogItem || hasFixedBatch(catalogItem)) {
             setNewBatch(prev => ({ ...prev, manufactureDate: dateString }))
             return;
         }
@@ -846,7 +888,9 @@ export default function Producao() {
         // Meio de cultura imprime "MEIO DE CULTURA BAC/FUN"; o resto segue como ATIVADOR.
         // A classe do lote vem do item do pedido; o catálogo é só o fallback.
         const category = batch.productCategory || catalogItem?.category || 'cepa'
-        const titlePrefix = category === 'meio_cultura' ? 'MEIO DE CULTURA' : 'ATIVADOR'
+        const titlePrefix = category === 'meio_cultura' ? 'MEIO DE CULTURA'
+            : category === 'extrato_alho' ? 'EXTRATO DE ALHO'
+                : 'ATIVADOR'
 
         const titleText = catalogItem && catalogItem.acronym
             ? `${titlePrefix} ${catalogItem.acronym}`
@@ -1034,7 +1078,7 @@ export default function Producao() {
                             <div style={{ display: 'flex', gap: '0.5rem' }}>
                                 <button
                                     onClick={() => {
-                                        setNewCatalogProduct({ name: '', acronym: '', category: 'cepa', type: 'bacteria', shelf_life_months: 6, last_sequential_number: 0 })
+                                        setUsaLoteFixo(false); setNewCatalogProduct({ ...EMPTY_CATALOG_PRODUCT })
                                         setEditingCatalogId(null)
                                         setIsCatalogModalOpen(true)
                                     }}
@@ -1539,11 +1583,13 @@ export default function Producao() {
                                         value={newCatalogProduct.category}
                                         onChange={e => {
                                             const category = e.target.value
-                                            // Meio de cultura não é bactéria nem fungo — o grupo vai para "Outro"
+                                            // Extrato de alho é importado: já abre marcado como lote fixo
+                                            if (category === 'extrato_alho') setUsaLoteFixo(true)
+                                            // Meio de cultura e extrato de alho não são bactéria nem fungo
                                             setNewCatalogProduct({
                                                 ...newCatalogProduct,
                                                 category,
-                                                type: category === 'meio_cultura' ? 'other' : newCatalogProduct.type
+                                                type: CATEGORIES_SEM_GRUPO.includes(category) ? 'other' : newCatalogProduct.type
                                             })
                                         }}
                                         style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff' }}
@@ -1553,7 +1599,7 @@ export default function Producao() {
                                         ))}
                                     </select>
                                 </div>
-                                {newCatalogProduct.category !== 'meio_cultura' && (
+                                {!CATEGORIES_SEM_GRUPO.includes(newCatalogProduct.category) && (
                                     <div style={{ flex: '1 1 120px' }}>
                                         <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>Grupo</label>
                                         <select value={newCatalogProduct.type} onChange={e => setNewCatalogProduct({ ...newCatalogProduct, type: e.target.value })} style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff' }}>
@@ -1566,7 +1612,63 @@ export default function Producao() {
                                 <div style={{ flex: '1 1 100px' }}><label style={{ fontSize: '0.8rem', fontWeight: 600 }}>Validade (Meses)</label><input type="number" value={newCatalogProduct.shelf_life_months} onChange={e => setNewCatalogProduct({ ...newCatalogProduct, shelf_life_months: parseInt(e.target.value) || 0 })} style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1' }} /></div>
                                 <div style={{ flex: '1 1 100px' }}><label style={{ fontSize: '0.8rem', fontWeight: 600 }} title="Último numeral gerado (ex: 7). O próximo lote será 08.">Contagem (Lote)</label><input type="number" value={newCatalogProduct.last_sequential_number} onChange={e => setNewCatalogProduct({ ...newCatalogProduct, last_sequential_number: parseInt(e.target.value) || 0 })} style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1' }} /></div>
                                 <button onClick={handleSaveCatalogProduct} style={{ background: '#0ea5e9', color: '#fff', border: 'none', padding: '0.6rem 1.2rem', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, height: '40px' }}>{editingCatalogId ? 'Salvar Edição' : 'Adicionar'}</button>
-                                {editingCatalogId && <button onClick={() => { setEditingCatalogId(null); setNewCatalogProduct({ name: '', acronym: '', category: 'cepa', type: 'bacteria', shelf_life_months: 6, last_sequential_number: 0 }) }} style={{ background: '#f1f5f9', color: '#64748b', border: 'none', padding: '0.6rem 1.2rem', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, height: '40px' }}>Cancelar</button>}
+                                {editingCatalogId && <button onClick={() => { setEditingCatalogId(null); setUsaLoteFixo(false); setNewCatalogProduct({ ...EMPTY_CATALOG_PRODUCT }) }} style={{ background: '#f1f5f9', color: '#64748b', border: 'none', padding: '0.6rem 1.2rem', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, height: '40px' }}>Cancelar</button>}
+                            </div>
+
+                            {/* Produto importado: rótulo já vem pronto da gráfica */}
+                            <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px dashed #cbd5e1' }}>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, color: '#475569' }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={usaLoteFixo}
+                                        onChange={e => setUsaLoteFixo(e.target.checked)}
+                                        style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: '#65a30d' }}
+                                    />
+                                    Rótulo vem pronto da gráfica (lote e datas fixos)
+                                </label>
+
+                                {usaLoteFixo ? (
+                                    <>
+                                        <div style={{ fontSize: '0.75rem', color: '#64748b', margin: '0.4rem 0 0.75rem 1.6rem' }}>
+                                            Toda produção deste produto entra sempre neste mesmo lote. A numeração
+                                            automática e a contagem sequencial ficam desligadas para ele.
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-end', marginLeft: '1.6rem' }}>
+                                            <div style={{ flex: '1 1 120px' }}>
+                                                <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>Lote *</label>
+                                                <input
+                                                    type="text"
+                                                    value={newCatalogProduct.fixed_batch_number}
+                                                    onChange={e => setNewCatalogProduct({ ...newCatalogProduct, fixed_batch_number: e.target.value })}
+                                                    placeholder="Ex: 002"
+                                                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                                                />
+                                            </div>
+                                            <div style={{ flex: '1 1 140px' }}>
+                                                <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>Fabricação</label>
+                                                <input
+                                                    type="date"
+                                                    value={newCatalogProduct.fixed_manufacture_date || ''}
+                                                    onChange={e => setNewCatalogProduct({ ...newCatalogProduct, fixed_manufacture_date: e.target.value })}
+                                                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                                                />
+                                            </div>
+                                            <div style={{ flex: '1 1 140px' }}>
+                                                <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>Validade</label>
+                                                <input
+                                                    type="date"
+                                                    value={newCatalogProduct.fixed_expiration_date || ''}
+                                                    onChange={e => setNewCatalogProduct({ ...newCatalogProduct, fixed_expiration_date: e.target.value })}
+                                                    style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                                                />
+                                            </div>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '0.3rem', marginLeft: '1.6rem' }}>
+                                        Desmarcado: o lote é gerado automaticamente pela sigla e pela contagem.
+                                    </div>
+                                )}
                             </div>
                         </div>
 
@@ -1590,10 +1692,16 @@ export default function Producao() {
                                     <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f8fafc', padding: '0.8rem', borderRadius: '8px', border: '1px solid #e2e8f0', borderLeft: `3px solid ${cat.color}` }}>
                                         <div>
                                             <div style={{ fontWeight: 600, color: '#1e293b' }}>{p.name} <span style={{ color: '#0ea5e9', fontSize: '0.9rem', marginLeft: '0.5rem' }}>{p.acronym}</span></div>
-                                            <div style={{ fontSize: '0.8rem', color: '#64748b' }}>{cat.id !== 'meio_cultura' && `${typeLabel(p.type)} • `}Validade: {p.shelf_life_months} meses • Contagem atual: {p.last_sequential_number || 0}</div>
+                                            <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                                                {!CATEGORIES_SEM_GRUPO.includes(cat.id) && `${typeLabel(p.type)} • `}
+                                                {hasFixedBatch(p)
+                                                    // Lote fixo não tem contagem sequencial para mostrar
+                                                    ? `Lote fixo: ${p.fixed_batch_number} • Fab: ${formatDateForDisplay(p.fixed_manufacture_date) || '-'} • Val: ${formatDateForDisplay(p.fixed_expiration_date) || '-'}`
+                                                    : `Validade: ${p.shelf_life_months} meses • Contagem atual: ${p.last_sequential_number || 0}`}
+                                            </div>
                                         </div>
                                         <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                            <button onClick={() => { setEditingCatalogId(p.id); setNewCatalogProduct({ name: p.name, acronym: p.acronym, category: p.category || 'cepa', type: p.type, shelf_life_months: p.shelf_life_months, last_sequential_number: p.last_sequential_number || 0 }) }} style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '4px' }}><Edit2 size={16} /></button>
+                                            <button onClick={() => { setEditingCatalogId(p.id); setUsaLoteFixo(Boolean(p.fixed_batch_number)); setNewCatalogProduct({ ...EMPTY_CATALOG_PRODUCT, name: p.name, acronym: p.acronym, category: p.category || 'cepa', type: p.type, shelf_life_months: p.shelf_life_months, last_sequential_number: p.last_sequential_number || 0, fixed_batch_number: p.fixed_batch_number || '', fixed_manufacture_date: p.fixed_manufacture_date || '', fixed_expiration_date: p.fixed_expiration_date || '' }) }} style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '4px' }}><Edit2 size={16} /></button>
                                             <button onClick={() => handleDeleteCatalogProduct(p.id)} style={{ background: 'transparent', border: 'none', color: '#fca5a5', cursor: 'pointer', padding: '4px' }}><Trash2 size={16} /></button>
                                         </div>
                                     </div>
