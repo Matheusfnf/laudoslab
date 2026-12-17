@@ -1,18 +1,26 @@
 'use client'
 
 import React, { useState, useEffect } from 'react'
-import { Calendar, Search, Filter, FileText, Factory, Package, Loader2, BarChart2, Printer } from 'lucide-react'
+import { Calendar, Search, Filter, FileText, Factory, Package, Loader2, BarChart2, Printer, Tag, X } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
+import { printBatchLabel, defaultVolumeForBatch } from '@/lib/printLabel'
 
 export default function Relatorios() {
     const [isLoading, setIsLoading] = useState(false)
     const [batches, setBatches] = useState([])
     const [clients, setClients] = useState([])
+    const [catalogProducts, setCatalogProducts] = useState([])
 
     // Filtros
     const [dateFrom, setDateFrom] = useState('')
     const [dateTo, setDateTo] = useState('')
     const [selectedClient, setSelectedClient] = useState('')
+    const [searchTerm, setSearchTerm] = useState('')
+    const [statusFilter, setStatusFilter] = useState('done') // 'done' | 'in_progress' | 'all'
+
+    // Reimpressão de etiqueta a partir do resultado da busca
+    const [labelBatch, setLabelBatch] = useState(null)
+    const [labelVolume, setLabelVolume] = useState(5)
 
     // Resumo
     const [totalProduced, setTotalProduced] = useState(0)
@@ -20,8 +28,22 @@ export default function Relatorios() {
 
     useEffect(() => {
         fetchClients()
+        fetchCatalog()
         handleSearch()
     }, [])
+
+    // Catálogo é necessário para a etiqueta: de lá saem a sigla e a classe do produto
+    const fetchCatalog = async () => {
+        try {
+            const { data, error } = await supabase
+                .from('catalog_products')
+                .select('name, acronym, category')
+            if (error) throw error
+            setCatalogProducts(data || [])
+        } catch (error) {
+            console.error('Erro ao buscar catálogo:', error)
+        }
+    }
 
     // Carrega lista única de clientes baseada nos pedidos
     const fetchClients = async () => {
@@ -50,7 +72,9 @@ export default function Relatorios() {
           batch_number,
           quantity_produced,
           manufacture_date,
+          expiration_date,
           status,
+          created_at,
           production_orders!inner (
             id,
             order_number,
@@ -59,11 +83,16 @@ export default function Relatorios() {
           production_order_items!inner (
             id,
             product_name,
+            product_category,
             unit
           )
         `)
-                .eq('status', 'done')
                 .order('manufacture_date', { ascending: false })
+
+            // 'all' busca em tudo — é o que permite achar um lote ainda em produção
+            if (statusFilter !== 'all') {
+                query = query.eq('status', statusFilter)
+            }
 
             if (dateFrom) {
                 query = query.gte('manufacture_date', dateFrom)
@@ -88,17 +117,31 @@ export default function Relatorios() {
                 batchNumber: item.batch_number,
                 quantity: item.quantity_produced,
                 manufactureDate: item.manufacture_date,
+                expirationDate: item.expiration_date,
+                status: item.status,
+                createdAt: item.created_at,
                 client: item.production_orders.client,
                 orderNumber: item.production_orders.order_number,
                 productName: item.production_order_items.product_name,
+                productCategory: item.production_order_items.product_category || 'cepa',
                 unit: item.production_order_items.unit,
             }))
 
-            setBatches(formattedData)
+            // Busca livre, aplicada no conjunto já carregado: casa lote, produto,
+            // cliente e número do pedido de uma vez. O Postgrest não faz OR entre
+            // tabelas relacionadas, então o filtro vem para cá.
+            const termo = searchTerm.trim().toLowerCase()
+            const filteredData = termo
+                ? formattedData.filter(b =>
+                    [b.batchNumber, b.productName, b.client, b.orderNumber]
+                        .some(campo => String(campo || '').toLowerCase().includes(termo)))
+                : formattedData
+
+            setBatches(filteredData)
 
             // Calcula totais
-            setTotalBatches(formattedData.length)
-            const sumProduced = formattedData.reduce((acc, curr) => acc + Number(curr.quantity), 0)
+            setTotalBatches(filteredData.length)
+            const sumProduced = filteredData.reduce((acc, curr) => acc + Number(curr.quantity), 0)
             setTotalProduced(sumProduced)
 
         } catch (error) {
@@ -357,6 +400,48 @@ export default function Relatorios() {
                         </select>
                     </div>
 
+                    <div className="form-group">
+                        <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            <Package size={14} /> Situação
+                        </label>
+                        <select
+                            className="form-input"
+                            value={statusFilter}
+                            onChange={(e) => setStatusFilter(e.target.value)}
+                        >
+                            <option value="done">Concluídos</option>
+                            <option value="in_progress">Em produção</option>
+                            <option value="all">Todos</option>
+                        </select>
+                    </div>
+
+                    <div className="form-group">
+                        <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            <Search size={14} /> Buscar
+                        </label>
+                        <div style={{ position: 'relative' }}>
+                            <input
+                                type="text"
+                                className="form-input"
+                                value={searchTerm}
+                                onChange={(e) => setSearchTerm(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') handleSearch() }}
+                                placeholder="Lote, produto, cliente ou pedido"
+                                style={{ paddingRight: searchTerm ? '2rem' : undefined }}
+                            />
+                            {searchTerm && (
+                                <button
+                                    type="button"
+                                    title="Limpar busca"
+                                    onClick={() => setSearchTerm('')}
+                                    style={{ position: 'absolute', right: '0.5rem', top: '50%', transform: 'translateY(-50%)', background: 'transparent', border: 'none', cursor: 'pointer', color: '#94a3b8', display: 'flex', padding: 0 }}
+                                >
+                                    <X size={16} />
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
                     <div className="form-group" style={{ marginBottom: '1.5rem' }}>
                         <button
                             onClick={handleSearch}
@@ -409,12 +494,13 @@ export default function Relatorios() {
                                 <th style={{ padding: '12px 16px', color: '#64748b', fontWeight: 600, fontSize: '0.9rem' }}>Lote</th>
                                 <th style={{ padding: '12px 16px', color: '#64748b', fontWeight: 600, fontSize: '0.9rem' }}>Qtd Prod.</th>
                                 <th style={{ padding: '12px 16px', color: '#64748b', fontWeight: 600, fontSize: '0.9rem' }}>Pedido</th>
+                                <th style={{ padding: '12px 16px', color: '#64748b', fontWeight: 600, fontSize: '0.9rem', textAlign: 'center' }}>Etiqueta</th>
                             </tr>
                         </thead>
                         <tbody>
                             {batches.length === 0 ? (
                                 <tr>
-                                    <td colSpan="6" style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8' }}>
+                                    <td colSpan="7" style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8' }}>
                                         Nenhum resultado encontrado para os filtros selecionados.
                                     </td>
                                 </tr>
@@ -433,6 +519,18 @@ export default function Relatorios() {
                                             {batch.quantity} <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 500 }}>{batch.unit}</span>
                                         </td>
                                         <td style={{ padding: '12px 16px', color: '#64748b', fontSize: '0.9rem' }}>#{batch.orderNumber}</td>
+                                        <td style={{ padding: '12px 16px', textAlign: 'center' }}>
+                                            <button
+                                                onClick={() => {
+                                                    setLabelVolume(defaultVolumeForBatch(batch, catalogProducts))
+                                                    setLabelBatch(batch)
+                                                }}
+                                                title="Gerar etiqueta deste lote"
+                                                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', padding: '0.35rem 0.7rem', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                                            >
+                                                <Tag size={14} /> Etiqueta
+                                            </button>
+                                        </td>
                                     </tr>
                                 ))
                             )}
@@ -440,6 +538,65 @@ export default function Relatorios() {
                     </table>
                 </div>
             </div>
+
+            {/* MODAL: VOLUME DA ETIQUETA */}
+            {labelBatch && (
+                <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 2100, backdropFilter: 'blur(4px)' }}>
+                    <div style={{ background: '#fff', borderRadius: '16px', width: '100%', maxWidth: '420px', padding: '2rem', position: 'relative' }}>
+                        <button
+                            onClick={() => setLabelBatch(null)}
+                            style={{ position: 'absolute', top: '1.25rem', right: '1.25rem', background: 'transparent', border: 'none', cursor: 'pointer', color: '#8e8e93', padding: '0.5rem' }}
+                        >
+                            <X size={20} />
+                        </button>
+
+                        <h2 style={{ marginBottom: '0.4rem', fontSize: '1.25rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <Printer size={20} color="#6366f1" /> Volume da Etiqueta
+                        </h2>
+                        <p style={{ color: '#64748b', fontSize: '0.9rem', marginBottom: '1.25rem' }}>
+                            Lote <strong style={{ color: '#1e293b' }}>{labelBatch.batchNumber}</strong> — {labelBatch.productName}
+                        </p>
+
+                        <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1.5rem' }}>
+                            {[5, 10].map(litros => {
+                                const isSelected = labelVolume === litros
+                                return (
+                                    <button
+                                        key={litros}
+                                        onClick={() => setLabelVolume(litros)}
+                                        style={{
+                                            flex: 1, padding: '1.1rem 0.5rem', borderRadius: '12px', cursor: 'pointer',
+                                            background: isSelected ? '#eef2ff' : '#fff',
+                                            border: `2px solid ${isSelected ? '#6366f1' : '#e2e8f0'}`,
+                                            color: isSelected ? '#4338ca' : '#64748b',
+                                            fontWeight: 700, transition: 'all 0.15s',
+                                            display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.15rem'
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '1.5rem', lineHeight: 1.1 }}>{litros}</span>
+                                        <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>Litros</span>
+                                    </button>
+                                )
+                            })}
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                            <button className="btn btn-secondary" onClick={() => setLabelBatch(null)}>Cancelar</button>
+                            <button
+                                className="btn btn-primary"
+                                onClick={() => {
+                                    const batch = labelBatch
+                                    setLabelBatch(null)
+                                    printBatchLabel(batch, catalogProducts, labelVolume)
+                                }}
+                                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                            >
+                                <Printer size={16} /> Imprimir
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div >
     )
 }
