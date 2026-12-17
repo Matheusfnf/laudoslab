@@ -27,6 +27,25 @@ const categoryInfo = (id) => CATEGORIES.find(c => c.id === id) || CATEGORIES[0]
 // Quem tiver esses campos preenchidos não entra na numeração automática.
 const hasFixedBatch = (catalogItem) => Boolean(catalogItem?.fixed_batch_number)
 
+// Dia em que o lote foi lançado no sistema (created_at do registro), no fuso local.
+// Produto de lote fixo repete lote e fabricação em toda produção, então essa é a
+// única pista de quando cada lançamento foi feito.
+const formatCreatedAt = (timestamp) => {
+    if (!timestamp) return ''
+    const d = new Date(timestamp)
+    if (isNaN(d.getTime())) return ''
+    return d.toLocaleDateString('pt-BR')
+}
+
+// Só mostramos "Lançado" quando o dia do lançamento não é o mesmo da fabricação;
+// no lote comum os dois coincidem e a informação seria repetida.
+const shouldShowCreatedAt = (batch) => {
+    const lancado = formatCreatedAt(batch?.createdAt)
+    if (!lancado || !batch?.manufactureDate) return Boolean(lancado)
+    const [year, month, day] = batch.manufactureDate.split('-')
+    return lancado !== `${day}/${month}/${year}`
+}
+
 const EMPTY_CATALOG_PRODUCT = {
     name: '', acronym: '', category: 'cepa', type: 'bacteria',
     shelf_life_months: 6, last_sequential_number: 0,
@@ -253,7 +272,8 @@ export default function Producao() {
                     orderNumber: order.order_number || '?',
                     client: order.client || '?',
                     requesterName: order.requester_name || 'Não informado',
-                    orderDate: order.order_date || null
+                    orderDate: order.order_date || null,
+                    createdAt: batch.created_at || null
                 }
             })
 
@@ -1530,6 +1550,15 @@ export default function Producao() {
                                                                 <div style={{ fontSize: '0.75rem', color: '#64748b', display: 'flex', flexDirection: 'column', gap: '0.1rem', marginTop: '0' }}>
                                                                     {batch.manufactureDate && <div><strong>Fab:</strong> {formatDateForDisplay(batch.manufactureDate)}</div>}
                                                                     {batch.expirationDate && <div><strong>Val:</strong> {formatDateForDisplay(batch.expirationDate)}</div>}
+                                                                    {shouldShowCreatedAt(batch) && (
+                                                                        <div
+                                                                            style={{ color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '0.25rem', marginTop: '0.15rem' }}
+                                                                            title="Dia em que este lote foi lançado no sistema"
+                                                                        >
+                                                                            <Clock size={11} style={{ flexShrink: 0 }} />
+                                                                            Lançado em {formatCreatedAt(batch.createdAt)}
+                                                                        </div>
+                                                                    )}
                                                                 </div>
 
                                                                 {/* BOTOES DE MOVIMENTACAO MOBILE */}
